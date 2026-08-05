@@ -297,6 +297,14 @@ impl PanePassthrough {
                 self.ingest_delete(&control);
                 SequenceOutcome { response: None }
             }
+            // Capability probe: passthrough forwards images verbatim, so
+            // answer on behalf of the (capable) outer terminal.
+            b'q' => {
+                let source_id = key_u32(&control.keys, "i").unwrap_or(0);
+                SequenceOutcome {
+                    response: Some(format!("\x1b_Gi={source_id};OK\x1b\\").into_bytes()),
+                }
+            }
             // Animation and composition actions are not retained; forwarding
             // them without retention would desync late-attaching clients, so
             // they are dropped in passthrough mode for now.
@@ -591,6 +599,17 @@ mod tests {
         assert_eq!((placement.row, placement.col), (4, 9));
         assert_eq!(placement.host_id, host_image_id(pane(), 3));
         assert_eq!(placement.control_rest, ",z=-1,c=80,r=24");
+    }
+
+    #[test]
+    fn capability_probe_gets_ok_response() {
+        let mut pt = PanePassthrough::default();
+        let outcome = pt.ingest(pane(), (0, 0), b"a=q,i=31,s=1,v=1,t=d,f=24;AAAA");
+        assert_eq!(
+            outcome.response.expect("probe response"),
+            b"\x1b_Gi=31;OK\x1b\\".to_vec()
+        );
+        assert!(pt.snapshot().images.is_empty(), "probes are not retained");
     }
 
     #[test]
