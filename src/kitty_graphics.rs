@@ -282,6 +282,11 @@ pub(crate) fn has_visible_pane_graphics(
 
         if let Some(runtime) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id)
         {
+            if crate::kitty_passthrough::is_enabled()
+                && !runtime.kitty_passthrough_snapshot().images.is_empty()
+            {
+                return true;
+            }
             let scrollback_offset = runtime
                 .scroll_metrics()
                 .map(|m| m.offset_from_bottom as u32)
