@@ -681,6 +681,10 @@ impl HeadlessServer {
             if needs_render && self.app.can_render_now(now) {
                 crate::render_prof::event("render.attempt");
                 let render_request = self.app.render_dirty.take();
+                if !render_request.graphics_sources.is_empty() {
+                    needs_graphics_render = true;
+                    crate::render_prof::event("graphics_render_cause.passthrough_pty");
+                }
                 let pty_dirty = !render_request.pty_sources.is_empty();
                 if pty_dirty {
                     crate::render_prof::event("render.attempt.pty_dirty");
@@ -4158,13 +4162,6 @@ impl HeadlessServer {
             };
             let mut next_graphics_cache = client.graphics_cache.clone();
             let graphics_surface_reset_pending = client.graphics_surface_reset_pending;
-            tracing::debug!(
-                client_id,
-                is_app_client,
-                kitty_graphics_enabled = self.app.state.kitty_graphics_enabled,
-                cell_known = cell_size.is_known(),
-                "full_render graphics gate"
-            );
             if is_app_client && self.app.state.kitty_graphics_enabled && cell_size.is_known() {
                 if graphics_surface_reset_pending {
                     frame.graphics = next_graphics_cache.clear_bytes();

@@ -1869,7 +1869,13 @@ impl PaneRuntime {
                 let result =
                     terminal.process_pty_bytes(pane_id, shell_pid, bytes, &response_writer);
                 observe_detection_content_change(bytes, &detection_content_seq);
-                if result.request_render && render_dirty.request_pty(pane_id) {
+                let transitioned = result.request_render
+                    && if result.graphics_only {
+                        render_dirty.request_graphics_pty(pane_id)
+                    } else {
+                        render_dirty.request_pty(pane_id)
+                    };
+                if transitioned {
                     render_notify.notify_one();
                 }
                 if let Some(delay) = result.render_delay {
@@ -2031,7 +2037,13 @@ impl PaneRuntime {
                 if agent_detection == AgentDetection::Enabled {
                     observe_detection_content_change(bytes, &detection_content_seq);
                 }
-                if result.request_render && render_dirty.request_pty(pane_id) {
+                let transitioned = result.request_render
+                    && if result.graphics_only {
+                        render_dirty.request_graphics_pty(pane_id)
+                    } else {
+                        render_dirty.request_pty(pane_id)
+                    };
+                if transitioned {
                     render_notify.notify_one();
                 }
                 if let Some(delay) = result.render_delay {

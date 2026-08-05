@@ -145,6 +145,9 @@ pub(crate) struct ProcessBytesResult {
     pub clipboard_writes: Vec<Vec<u8>>,
     pub reported_cwd: Option<std::path::PathBuf>,
     pub terminal_responses: Vec<Bytes>,
+    /// The chunk only carried passthrough graphics; a graphics-only retained
+    /// render is enough.
+    pub graphics_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1127,6 +1130,7 @@ impl GhosttyPaneTerminal {
                 clipboard_writes: Vec::new(),
                 reported_cwd: None,
                 terminal_responses: Vec::new(),
+                graphics_only: false,
             };
         };
 
@@ -1195,9 +1199,12 @@ impl GhosttyPaneTerminal {
             && (contains_kitty_graphics_sequence(filtered_bytes.as_ref())
                 || core.kitty_passthrough.is_mid_sequence());
         let mut passthrough_sequences = 0usize;
+        let mut passthrough_graphics_only = false;
         if passthrough_active {
             let outcome = core.kitty_passthrough.split(filtered_bytes.as_ref());
             passthrough_sequences = outcome.sequences.len();
+            passthrough_graphics_only =
+                passthrough_sequences > 0 && render_neutral_bytes(&outcome.clean);
             // Feed VT-bound bytes in segments so each graphics sequence is
             // ingested at the cursor position it was issued at. Tracker
             // response events are anchored to the first segment; their
@@ -1290,9 +1297,11 @@ impl GhosttyPaneTerminal {
         };
 
         let request_render = !synchronized_output;
+        // Passthrough forwards frames as-is, so the decode path's settle
+        // batching delay would only add latency.
         let render_delay = render_delay_after_pty_write(
             synchronized_output,
-            has_kitty_graphics_sequence,
+            has_kitty_graphics_sequence && !passthrough_active,
             cursor_position_settle_pending(&core),
             CURSOR_POSITION_SETTLE_ENABLED,
         );
@@ -1311,6 +1320,7 @@ impl GhosttyPaneTerminal {
             clipboard_writes,
             reported_cwd,
             terminal_responses,
+            graphics_only: passthrough_graphics_only,
         }
     }
 
@@ -2130,6 +2140,41 @@ fn effective_cursor_state(
     }
     core.cursor_settle_state
         .reported_cursor(current, Instant::now())
+}
+
+/// True when the VT-bound bytes cannot change what is drawn on screen:
+/// cursor motion, save/restore, and synchronized-output toggles only. Used to
+/// classify a PTY chunk as "graphics only" so the passthrough fast path can
+/// skip the full TUI render.
+fn render_neutral_bytes(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    loop {
+        match rest {
+            [] => return true,
+            [b'\r', tail @ ..] => rest = tail,
+            [0x1b, b'7', tail @ ..] | [0x1b, b'8', tail @ ..] => rest = tail,
+            [0x1b, b'[', tail @ ..] => {
+                let Some(final_idx) = tail.iter().position(|byte| (0x40..=0x7e).contains(byte))
+                else {
+                    return false;
+                };
+                let params = &tail[..final_idx];
+                let final_byte = tail[final_idx];
+                let neutral = match final_byte {
+                    b'H' | b'f' | b'G' | b'd' | b'A' | b'B' | b'C' | b'D' => {
+                        params.iter().all(|b| b.is_ascii_digit() || *b == b';')
+                    }
+                    b'h' | b'l' => params == b"?2026",
+                    _ => false,
+                };
+                if !neutral {
+                    return false;
+                }
+                rest = &tail[final_idx + 1..];
+            }
+            _ => return false,
+        }
+    }
 }
 
 fn render_delay_after_pty_write(

@@ -8,6 +8,9 @@ use crate::layout::PaneId;
 pub(crate) struct RenderRequest {
     pub(crate) generic: bool,
     pub(crate) pty_sources: HashSet<PaneId>,
+    /// Panes whose update carried only passthrough graphics; these can be
+    /// satisfied by a graphics-only retained render.
+    pub(crate) graphics_sources: HashSet<PaneId>,
 }
 
 /// Coalesces render requests while retaining enough origin information for the
@@ -34,6 +37,16 @@ impl RenderSignal {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         request.generic = true;
         self.pending.store(true, Ordering::Release);
+    }
+
+    /// Returns true when this request transitions the signal from idle to pending.
+    pub(crate) fn request_graphics_pty(&self, pane_id: PaneId) -> bool {
+        let mut request = self
+            .request
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        request.graphics_sources.insert(pane_id);
+        !self.pending.swap(true, Ordering::AcqRel)
     }
 
     /// Returns true when this request transitions the signal from idle to pending.
