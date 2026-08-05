@@ -4158,6 +4158,13 @@ impl HeadlessServer {
             };
             let mut next_graphics_cache = client.graphics_cache.clone();
             let graphics_surface_reset_pending = client.graphics_surface_reset_pending;
+            tracing::debug!(
+                client_id,
+                is_app_client,
+                kitty_graphics_enabled = self.app.state.kitty_graphics_enabled,
+                cell_known = cell_size.is_known(),
+                "full_render graphics gate"
+            );
             if is_app_client && self.app.state.kitty_graphics_enabled && cell_size.is_known() {
                 if graphics_surface_reset_pending {
                     frame.graphics = next_graphics_cache.clear_bytes();

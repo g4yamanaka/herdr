@@ -1129,7 +1129,7 @@ fn run_client_with_mode(
     #[cfg(unix)]
     let remote_image_paste_key = client_remote_image_paste_key(&loaded_config.config);
     let kitty_graphics_enabled =
-        loaded_config.config.experimental.kitty_graphics && !direct_attach_requested;
+        loaded_config.config.experimental.kitty_graphics_enabled() && !direct_attach_requested;
     let loop_config = ClientLoopConfig {
         sound_config: loaded_config.config.ui.sound,
         mouse_scroll_lines,
