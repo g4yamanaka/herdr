@@ -1056,6 +1056,7 @@ impl App {
                             crate::kitty_graphics::HostCellSize::try_from_terminal(area);
                         if let Some(observed_cell_size) = observed_cell_size {
                             self.state.host_cell_size = observed_cell_size;
+                            observed_cell_size.publish_current();
                         }
                         cell_size = observed_cell_size.unwrap_or_else(|| {
                             crate::kitty_graphics::HostCellSize::fallback_for_area(area)

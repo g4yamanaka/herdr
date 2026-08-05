@@ -62,7 +62,26 @@ impl HostCellSize {
         }
         self
     }
+
+    /// Publish this cell size as the process-wide current host cell size so
+    /// pane input encoding (SGR-pixels mouse reports) can scale cell
+    /// coordinates into host pixels without threading state through every
+    /// input layer.
+    pub(crate) fn publish_current(self) {
+        let packed = ((self.width_px as u64) << 32) | self.height_px as u64;
+        CURRENT_HOST_CELL_SIZE.store(packed, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn current() -> Self {
+        let packed = CURRENT_HOST_CELL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+        Self {
+            width_px: (packed >> 32) as u32,
+            height_px: packed as u32,
+        }
+    }
 }
+
+static CURRENT_HOST_CELL_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HostViewKey {

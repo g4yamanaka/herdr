@@ -58,23 +58,43 @@ pub(super) fn ghostty_mods_from_key_modifiers(modifiers: crossterm::event::KeyMo
     ghostty_mods
 }
 
+/// Returns the encoder plus the (x, y) pixel scale that cell coordinates
+/// must be multiplied by before `set_position`.
+///
+/// Herdr receives host mouse positions in terminal cells. When the pane has
+/// requested SGR-pixels (mode 1016) and the host cell size is known, cell
+/// coordinates are scaled to the pixel at the cell center so pixel-precision
+/// apps (e.g. terminal browsers) get usable coordinates. Without a known
+/// cell size, SGR-pixels is downgraded to normal SGR as before.
 pub(super) fn ghostty_mouse_encoder_for_terminal(
     terminal: &crate::ghostty::Terminal,
-) -> Option<crate::ghostty::MouseEncoder> {
+) -> Option<(crate::ghostty::MouseEncoder, (f32, f32))> {
     let mut encoder = crate::ghostty::MouseEncoder::new().ok()?;
     encoder.set_from_terminal(terminal);
+    let mut scale = (1u32, 1u32);
     if terminal
         .mode_get(crate::ghostty::MODE_MOUSE_SGR_PIXELS)
         .ok()?
     {
-        // Herdr receives host mouse positions in terminal cells. Downgrade
-        // SGR-pixels to normal SGR so forwarded coordinates stay cell-local.
-        encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR);
+        let cell = crate::kitty_graphics::HostCellSize::current();
+        if cell.is_known() {
+            scale = (cell.width_px, cell.height_px);
+        } else {
+            encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR);
+        }
     }
     let cols = terminal.cols().ok()? as u32;
     let rows = terminal.rows().ok()? as u32;
-    encoder.set_size(cols, rows, 1, 1);
-    Some(encoder)
+    encoder.set_size(cols * scale.0, rows * scale.1, scale.0, scale.1);
+    Some((encoder, (scale.0 as f32, scale.1 as f32)))
+}
+
+/// Maps a cell coordinate to a pixel position at the center of the cell.
+pub(super) fn ghostty_mouse_scaled_position(cell: u16, scale: f32) -> f32 {
+    if scale <= 1.0 {
+        return cell as f32;
+    }
+    (cell as f32 + 0.5) * scale
 }
 
 pub(super) fn ghostty_mouse_event_from_button_kind(

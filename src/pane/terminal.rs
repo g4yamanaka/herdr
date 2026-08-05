@@ -1469,6 +1469,9 @@ impl GhosttyPaneTerminal {
         let _ = core
             .terminal
             .mode_set(crate::ghostty::MODE_MOUSE_SGR, false);
+        let _ = core
+            .terminal
+            .mode_set(crate::ghostty::MODE_MOUSE_SGR_PIXELS, false);
         match input_state.mouse_protocol_encoding {
             crate::input::MouseProtocolEncoding::Default => {}
             crate::input::MouseProtocolEncoding::Utf8 => {
@@ -1478,6 +1481,12 @@ impl GhosttyPaneTerminal {
             }
             crate::input::MouseProtocolEncoding::Sgr => {
                 let _ = core.terminal.mode_set(crate::ghostty::MODE_MOUSE_SGR, true);
+            }
+            crate::input::MouseProtocolEncoding::SgrPixels => {
+                let _ = core.terminal.mode_set(crate::ghostty::MODE_MOUSE_SGR, true);
+                let _ = core
+                    .terminal
+                    .mode_set(crate::ghostty::MODE_MOUSE_SGR_PIXELS, true);
             }
         }
 
@@ -1674,7 +1683,13 @@ impl GhosttyPaneTerminal {
         } else {
             crate::input::MouseProtocolMode::None
         };
-        let mouse_protocol_encoding = if mouse_sgr {
+        let mouse_sgr_pixels = core
+            .terminal
+            .mode_get(crate::ghostty::MODE_MOUSE_SGR_PIXELS)
+            .ok()?;
+        let mouse_protocol_encoding = if mouse_sgr_pixels {
+            crate::input::MouseProtocolEncoding::SgrPixels
+        } else if mouse_sgr {
             crate::input::MouseProtocolEncoding::Sgr
         } else if mouse_utf8 {
             crate::input::MouseProtocolEncoding::Utf8
@@ -1812,8 +1827,12 @@ impl GhosttyPaneTerminal {
         let Ok(core) = self.core.lock() else {
             return None;
         };
-        let mut encoder = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
-        let event = ghostty_mouse_event_from_button_kind(kind, column, row, modifiers)?;
+        let (mut encoder, (sx, sy)) = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
+        let mut event = ghostty_mouse_event_from_button_kind(kind, column, row, modifiers)?;
+        event.set_position(
+            super::input::ghostty_mouse_scaled_position(column, sx),
+            super::input::ghostty_mouse_scaled_position(row, sy),
+        );
         encoder
             .encode(&event)
             .ok()
@@ -1833,8 +1852,12 @@ impl GhosttyPaneTerminal {
         if !core.terminal.mode_get(MODE_MOUSE_ANY_MOTION).ok()? {
             return None;
         }
-        let mut encoder = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
-        let event = ghostty_mouse_event_from_motion_kind(kind, column, row, modifiers)?;
+        let (mut encoder, (sx, sy)) = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
+        let mut event = ghostty_mouse_event_from_motion_kind(kind, column, row, modifiers)?;
+        event.set_position(
+            super::input::ghostty_mouse_scaled_position(column, sx),
+            super::input::ghostty_mouse_scaled_position(row, sy),
+        );
         encoder
             .encode(&event)
             .ok()
@@ -1851,8 +1874,15 @@ impl GhosttyPaneTerminal {
         let Ok(core) = self.core.lock() else {
             return None;
         };
-        let mut encoder = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
-        let event = ghostty_mouse_event_from_wheel_kind(kind, column, row, modifiers)?;
+        let (mut encoder, (sx, sy)) = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
+        let event = {
+            let mut event = ghostty_mouse_event_from_wheel_kind(kind, column, row, modifiers)?;
+            event.set_position(
+                super::input::ghostty_mouse_scaled_position(column, sx),
+                super::input::ghostty_mouse_scaled_position(row, sy),
+            );
+            event
+        };
         encoder
             .encode(&event)
             .ok()
@@ -4507,20 +4537,36 @@ mod tests {
     }
 
     #[test]
-    fn ghostty_mouse_sgr_pixels_downgrades_to_cell_coordinates() {
+    fn ghostty_mouse_sgr_pixels_scales_to_host_pixels_or_downgrades() {
         let (tx, _rx) = mpsc::channel(4);
         let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
         terminal.write(b"\x1b[?1003h\x1b[?1006h\x1b[?1016h");
         let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
 
+        // Unknown host cell size: downgrade to cell-coordinate SGR.
+        crate::kitty_graphics::HostCellSize::default().publish_current();
         let encoded = pane.encode_mouse_motion(
             crossterm::event::MouseEventKind::Moved,
             4,
             6,
             crossterm::event::KeyModifiers::empty(),
         );
-
         assert_eq!(encoded.as_deref(), Some(&b"\x1b[<35;5;7M"[..]));
+
+        // Known host cell size: report the pixel at the cell center.
+        crate::kitty_graphics::HostCellSize {
+            width_px: 10,
+            height_px: 20,
+        }
+        .publish_current();
+        let encoded = pane.encode_mouse_motion(
+            crossterm::event::MouseEventKind::Moved,
+            4,
+            6,
+            crossterm::event::KeyModifiers::empty(),
+        );
+        crate::kitty_graphics::HostCellSize::default().publish_current();
+        assert_eq!(encoded.as_deref(), Some(&b"\x1b[<35;45;130M"[..]));
     }
 
     #[test]
