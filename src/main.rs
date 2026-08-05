@@ -71,6 +71,7 @@ mod input;
 mod integration;
 mod ipc;
 mod kitty_graphics;
+mod kitty_passthrough;
 mod layout;
 mod logging;
 mod metadata_tokens;
@@ -407,6 +408,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Experimental local Kitty graphics rendering for attached clients.
 # Requires a Kitty graphics-compatible outer terminal.
 # kitty_graphics = false
+# Forward Kitty graphics sequences to the outer terminal without decoding
+# image payloads. Much cheaper for streaming sources (video, browser panes),
+# but images do not reproduce in scrollback. Implies kitty_graphics.
+# kitty_graphics_passthrough = false
 # Save recent pane screen history across full server restarts.
 pane_history = false
 # While prefix mode is active, temporarily switch the host input source to

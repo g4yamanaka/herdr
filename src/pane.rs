@@ -2684,6 +2684,10 @@ impl PaneRuntime {
             .kitty_image_placements_with_data_filter(needs_data)
     }
 
+    pub fn kitty_passthrough_snapshot(&self) -> crate::kitty_passthrough::PassthroughSnapshot {
+        self.terminal.kitty_passthrough_snapshot()
+    }
+
     pub fn keyboard_protocol(&self) -> crate::input::KeyboardProtocol {
         let fallback = crate::input::KeyboardProtocol::from_kitty_flags(
             self.kitty_keyboard_flags.load(Ordering::Relaxed),

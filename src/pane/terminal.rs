@@ -179,6 +179,7 @@ pub(crate) struct GhosttyPaneCore {
     decscusr_tracker: DecscusrTracker,
     cursor_settle_state: CursorPositionSettleState,
     windows_powershell_prompt_cwd_reporting: bool,
+    pub kitty_passthrough: crate::kitty_passthrough::PanePassthrough,
 }
 
 pub(crate) struct PaneTerminal {
@@ -458,6 +459,10 @@ impl PaneTerminal {
     {
         self.ghostty
             .kitty_image_placements_with_data_filter(needs_data)
+    }
+
+    pub fn kitty_passthrough_snapshot(&self) -> crate::kitty_passthrough::PassthroughSnapshot {
+        self.ghostty.kitty_passthrough_snapshot()
     }
 
     pub fn apply_host_terminal_theme(&self, theme: crate::terminal_theme::TerminalTheme) {
@@ -957,6 +962,7 @@ impl GhosttyPaneTerminal {
                 decscusr_tracker: DecscusrTracker::default(),
                 cursor_settle_state: CursorPositionSettleState::default(),
                 windows_powershell_prompt_cwd_reporting: false,
+                kitty_passthrough: crate::kitty_passthrough::PanePassthrough::default(),
             }),
             key_encoder: Mutex::new(key_encoder),
             pending_pty_responses,
@@ -1185,14 +1191,63 @@ impl GhosttyPaneTerminal {
         let default_color_events = core.default_color_event_tracker.drain_pending();
         let xtgettcap_responses = core.xtgettcap_query_tracker.drain_pending();
         let write_started = crate::render_prof::timer();
-        self.write_pty_bytes_with_ordered_responses(
-            &mut core,
-            filtered_bytes.as_ref(),
-            default_color_events,
-            in_progress_default_color_event,
-            xtgettcap_responses,
-            &mut terminal_responses,
-        );
+        let passthrough_active = crate::kitty_passthrough::is_enabled()
+            && (contains_kitty_graphics_sequence(filtered_bytes.as_ref())
+                || core.kitty_passthrough.is_mid_sequence());
+        let mut passthrough_sequences = 0usize;
+        if passthrough_active {
+            let outcome = core.kitty_passthrough.split(filtered_bytes.as_ref());
+            passthrough_sequences = outcome.sequences.len();
+            // Feed VT-bound bytes in segments so each graphics sequence is
+            // ingested at the cursor position it was issued at. Tracker
+            // response events are anchored to the first segment; their
+            // offsets are clamped inside the write helper.
+            let mut written = 0usize;
+            let mut default_color_events = Some(default_color_events);
+            let mut in_progress_default_color_event = in_progress_default_color_event;
+            let mut xtgettcap_responses = Some(xtgettcap_responses);
+            for (offset, body) in outcome.sequences {
+                if offset > written {
+                    self.write_pty_bytes_with_ordered_responses(
+                        &mut core,
+                        &outcome.clean[written..offset],
+                        default_color_events.take().unwrap_or_default(),
+                        in_progress_default_color_event.take(),
+                        xtgettcap_responses.take().unwrap_or_default(),
+                        &mut terminal_responses,
+                    );
+                    written = offset;
+                }
+                let cursor = core
+                    .render_state
+                    .cursor_viewport()
+                    .ok()
+                    .flatten()
+                    .map(|cursor| (cursor.y, cursor.x))
+                    .unwrap_or((0, 0));
+                let sequence_outcome = core.kitty_passthrough.ingest(pane_id, cursor, &body);
+                if let Some(response) = sequence_outcome.response {
+                    terminal_responses.push(Bytes::from(response));
+                }
+            }
+            self.write_pty_bytes_with_ordered_responses(
+                &mut core,
+                &outcome.clean[written..],
+                default_color_events.take().unwrap_or_default(),
+                in_progress_default_color_event.take(),
+                xtgettcap_responses.take().unwrap_or_default(),
+                &mut terminal_responses,
+            );
+        } else {
+            self.write_pty_bytes_with_ordered_responses(
+                &mut core,
+                filtered_bytes.as_ref(),
+                default_color_events,
+                in_progress_default_color_event,
+                xtgettcap_responses,
+                &mut terminal_responses,
+            );
+        }
         let clipboard_writes = core.terminal.take_clipboard_writes();
         let reported_cwd = core
             .terminal
@@ -1204,10 +1259,14 @@ impl GhosttyPaneTerminal {
         windows_recent_fallback::update(&mut core);
         crate::render_prof::duration_since("pty.ghostty_write", write_started);
 
-        let has_kitty_graphics_sequence = crate::kitty_graphics::is_enabled()
-            && contains_kitty_graphics_sequence(filtered_bytes.as_ref());
+        let has_kitty_graphics_sequence = passthrough_sequences > 0
+            || (crate::kitty_graphics::is_enabled()
+                && contains_kitty_graphics_sequence(filtered_bytes.as_ref()));
         if has_kitty_graphics_sequence {
-            debug!(pane = pane_id.raw(), "processed kitty graphics sequence");
+            debug!(
+                pane = pane_id.raw(),
+                passthrough_sequences, "processed kitty graphics sequence"
+            );
         }
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             key_encoder.set_from_terminal(&core.terminal);
@@ -1909,6 +1968,14 @@ impl GhosttyPaneTerminal {
                     .kitty_image_placements_with_data_filter(needs_data)
                     .ok()
             })
+            .unwrap_or_default()
+    }
+
+    pub fn kitty_passthrough_snapshot(&self) -> crate::kitty_passthrough::PassthroughSnapshot {
+        self.core
+            .lock()
+            .ok()
+            .map(|core| core.kitty_passthrough.snapshot())
             .unwrap_or_default()
     }
 

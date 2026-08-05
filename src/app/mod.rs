@@ -369,7 +369,8 @@ impl App {
         event_hub: crate::api::EventHub,
     ) -> Self {
         let (prefix_code, prefix_mods) = config.prefix_key();
-        crate::kitty_graphics::set_enabled(config.experimental.kitty_graphics);
+        crate::kitty_graphics::set_enabled(config.experimental.kitty_graphics_enabled());
+        crate::kitty_passthrough::set_enabled(config.experimental.kitty_graphics_passthrough);
         let (event_tx, event_rx) = mpsc::channel::<AppEvent>(APP_EVENT_CHANNEL_CAPACITY);
         let render_notify = Arc::new(Notify::new());
         let render_dirty = Arc::new(crate::render_signal::RenderSignal::new());
@@ -644,7 +645,7 @@ impl App {
             switch_ascii_input_source_in_prefix: config
                 .experimental
                 .switch_ascii_input_source_in_prefix,
-            kitty_graphics_enabled: config.experimental.kitty_graphics,
+            kitty_graphics_enabled: config.experimental.kitty_graphics_enabled(),
             default_shell: config.terminal.default_shell.clone(),
             shell_mode: config.terminal.shell_mode,
             new_terminal_cwd: config.terminal.new_cwd.clone(),
@@ -1462,9 +1463,10 @@ impl App {
 
         if !invalid_section("experimental") {
             let was_kitty_graphics_enabled = self.state.kitty_graphics_enabled;
-            self.state.kitty_graphics_enabled = config.experimental.kitty_graphics;
-            crate::kitty_graphics::set_enabled(config.experimental.kitty_graphics);
-            if was_kitty_graphics_enabled && !config.experimental.kitty_graphics {
+            self.state.kitty_graphics_enabled = config.experimental.kitty_graphics_enabled();
+            crate::kitty_graphics::set_enabled(config.experimental.kitty_graphics_enabled());
+            crate::kitty_passthrough::set_enabled(config.experimental.kitty_graphics_passthrough);
+            if was_kitty_graphics_enabled && !config.experimental.kitty_graphics_enabled() {
                 let _ = crate::kitty_graphics::clear_all_host_graphics();
                 self.state.pane_graphics_layers.clear();
                 self.state.pane_graphics_streams.clear();

@@ -924,6 +924,12 @@ pub struct ExperimentalConfig {
     pub allow_nested: bool,
     /// Experimental local Kitty graphics rendering for attached clients. Default: false.
     pub kitty_graphics: bool,
+    /// Forward Kitty graphics escape sequences to the outer terminal without
+    /// decoding image payloads. Cheaper than `kitty_graphics` for streaming
+    /// sources, but images do not reproduce in scrollback. Implies
+    /// `kitty_graphics`. Default: false.
+    pub kitty_graphics_passthrough: bool,
+
     /// Persist pane screen history to session-history.json. Default: false.
     pub pane_history: bool,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
@@ -960,6 +966,13 @@ pub struct ExperimentalConfig {
     /// elsewhere and a best-effort no-op if the switch fails.
     /// Default: false.
     pub switch_ascii_input_source_in_prefix: bool,
+}
+
+impl ExperimentalConfig {
+    /// Either Kitty graphics mode counts as "graphics enabled" for gating.
+    pub fn kitty_graphics_enabled(&self) -> bool {
+        self.kitty_graphics || self.kitty_graphics_passthrough
+    }
 }
 
 impl Default for KeysConfig {

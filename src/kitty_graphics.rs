@@ -132,6 +132,17 @@ pub(crate) struct HostGraphicsCache {
     /// Host image currently backing each (pane, source image id) pair.
     sources: HashMap<HostSourceKey, u32>,
     view: Option<HostViewKey>,
+    /// Passthrough mode: host image id → last forwarded transmission seq.
+    pt_images: HashMap<u32, u64>,
+    /// Passthrough mode: (host image id, host placement id) → placement state.
+    pt_placements: HashMap<(u32, u32), PtPlacementState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PtPlacementState {
+    seq: u64,
+    row: u16,
+    col: u16,
 }
 
 static KITTY_GRAPHICS_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -206,6 +217,10 @@ pub(crate) fn encode_local_pane_graphics(
     }
 
     let view_key = active_view_key(app);
+    if crate::kitty_passthrough::is_enabled() {
+        let view_changed = cache.update_view(view_key);
+        return encode_passthrough_graphics(app, terminal_runtimes, surface, view_changed, cache);
+    }
     let placements =
         collect_visible_placements(app, terminal_runtimes, surface, cell_size, &cache.images);
     tracing::debug!(
@@ -474,7 +489,7 @@ pub(crate) fn clear_all_host_graphics() -> io::Result<()> {
 
 impl HostGraphicsCache {
     pub(crate) fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.placements.is_empty()
+        self.images.is_empty() && self.placements.is_empty() && self.pt_images.is_empty()
     }
 
     #[cfg(test)]
@@ -496,9 +511,14 @@ impl HostGraphicsCache {
         for id in self.images.keys().copied().collect::<Vec<_>>() {
             encode_delete_image(&mut bytes, id);
         }
+        for id in self.pt_images.keys().copied().collect::<Vec<_>>() {
+            encode_delete_image(&mut bytes, id);
+        }
         self.images.clear();
         self.placements.clear();
         self.sources.clear();
+        self.pt_images.clear();
+        self.pt_placements.clear();
         self.view = None;
         bytes
     }
@@ -510,6 +530,110 @@ impl HostGraphicsCache {
         self.view = view_key;
         true
     }
+}
+
+/// Passthrough emission: forward retained raw graphics chunks to the host
+/// terminal, re-anchoring placements at their pane's screen position. No
+/// image payload is decoded or re-encoded — chunks are `Arc`-shared with the
+/// per-pane stores.
+fn encode_passthrough_graphics(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    surface: crate::ui::TabSurfaceView<'_>,
+    view_changed: bool,
+    cache: &mut HostGraphicsCache,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut live_images: HashSet<u32> = HashSet::new();
+    let mut live_placements: HashSet<(u32, u32)> = HashSet::new();
+    let mut reuploaded: HashSet<u32> = HashSet::new();
+
+    let active_view = app.active.filter(|ws_idx| {
+        app.workspaces
+            .get(*ws_idx)
+            .and_then(crate::workspace::Workspace::active_tab)
+            .is_some()
+    });
+    if let Some(ws_idx) = active_view {
+        for info in surface.pane_infos {
+            let Some(runtime) =
+                app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id)
+            else {
+                continue;
+            };
+            if info.inner_rect.width == 0 || info.inner_rect.height == 0 {
+                continue;
+            }
+            let snapshot = runtime.kitty_passthrough_snapshot();
+            for image in &snapshot.images {
+                live_images.insert(image.host_id);
+                if cache.pt_images.get(&image.host_id).copied() != Some(image.seq) {
+                    for chunk in &image.chunks {
+                        bytes.extend_from_slice(chunk);
+                    }
+                    cache.pt_images.insert(image.host_id, image.seq);
+                    reuploaded.insert(image.host_id);
+                }
+            }
+            let max_row = info
+                .inner_rect
+                .y
+                .saturating_add(info.inner_rect.height.saturating_sub(1));
+            let max_col = info
+                .inner_rect
+                .x
+                .saturating_add(info.inner_rect.width.saturating_sub(1));
+            for placement in &snapshot.placements {
+                if !live_images.contains(&placement.host_id) {
+                    continue;
+                }
+                let key = (placement.host_id, placement.host_placement_id);
+                let row = info.inner_rect.y.saturating_add(placement.row).min(max_row);
+                let col = info.inner_rect.x.saturating_add(placement.col).min(max_col);
+                live_placements.insert(key);
+                let state = PtPlacementState {
+                    seq: placement.seq,
+                    row,
+                    col,
+                };
+                let needs_emit = view_changed
+                    || reuploaded.contains(&placement.host_id)
+                    || cache.pt_placements.get(&key) != Some(&state);
+                if needs_emit {
+                    let _ = write!(bytes, "\x1b[{};{}H", row + 1, col + 1);
+                    let _ = write!(
+                        bytes,
+                        "\x1b_Ga=p,i={},p={},q=2{}\x1b\\",
+                        placement.host_id, placement.host_placement_id, placement.control_rest,
+                    );
+                    cache.pt_placements.insert(key, state);
+                }
+            }
+        }
+    }
+
+    let stale_images: Vec<u32> = cache
+        .pt_images
+        .keys()
+        .copied()
+        .filter(|id| !live_images.contains(id))
+        .collect();
+    for id in stale_images {
+        encode_delete_image(&mut bytes, id);
+        cache.pt_images.remove(&id);
+        cache.pt_placements.retain(|(image, _), _| *image != id);
+    }
+    let stale_placements: Vec<(u32, u32)> = cache
+        .pt_placements
+        .keys()
+        .copied()
+        .filter(|key| !live_placements.contains(key))
+        .collect();
+    for (image, placement) in stale_placements {
+        encode_delete_placement(&mut bytes, image, placement);
+        cache.pt_placements.remove(&(image, placement));
+    }
+    bytes
 }
 
 fn active_view_key(app: &AppState) -> Option<HostViewKey> {

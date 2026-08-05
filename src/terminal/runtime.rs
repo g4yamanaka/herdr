@@ -416,6 +416,10 @@ impl TerminalRuntime {
         self.0.kitty_image_placements_with_data_filter(needs_data)
     }
 
+    pub fn kitty_passthrough_snapshot(&self) -> crate::kitty_passthrough::PassthroughSnapshot {
+        self.0.kitty_passthrough_snapshot()
+    }
+
     pub fn keyboard_protocol(&self) -> crate::input::KeyboardProtocol {
         self.0.keyboard_protocol()
     }
