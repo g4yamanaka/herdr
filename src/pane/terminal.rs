@@ -1829,10 +1829,8 @@ impl GhosttyPaneTerminal {
         };
         let (mut encoder, (sx, sy)) = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
         let mut event = ghostty_mouse_event_from_button_kind(kind, column, row, modifiers)?;
-        event.set_position(
-            super::input::ghostty_mouse_scaled_position(column, sx),
-            super::input::ghostty_mouse_scaled_position(row, sy),
-        );
+        let (px, py) = super::input::ghostty_mouse_position(column, row, sx, sy);
+        event.set_position(px, py);
         encoder
             .encode(&event)
             .ok()
@@ -1854,10 +1852,8 @@ impl GhosttyPaneTerminal {
         }
         let (mut encoder, (sx, sy)) = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
         let mut event = ghostty_mouse_event_from_motion_kind(kind, column, row, modifiers)?;
-        event.set_position(
-            super::input::ghostty_mouse_scaled_position(column, sx),
-            super::input::ghostty_mouse_scaled_position(row, sy),
-        );
+        let (px, py) = super::input::ghostty_mouse_position(column, row, sx, sy);
+        event.set_position(px, py);
         encoder
             .encode(&event)
             .ok()
@@ -1877,10 +1873,8 @@ impl GhosttyPaneTerminal {
         let (mut encoder, (sx, sy)) = ghostty_mouse_encoder_for_terminal(&core.terminal)?;
         let event = {
             let mut event = ghostty_mouse_event_from_wheel_kind(kind, column, row, modifiers)?;
-            event.set_position(
-                super::input::ghostty_mouse_scaled_position(column, sx),
-                super::input::ghostty_mouse_scaled_position(row, sy),
-            );
+            let (px, py) = super::input::ghostty_mouse_position(column, row, sx, sy);
+            event.set_position(px, py);
             event
         };
         encoder

@@ -145,6 +145,18 @@ pub enum RawInputEvent {
         width_px: u32,
         height_px: u32,
     },
+    /// DECRPM reply for mode 1016 (SGR-pixels mouse reporting); only the
+    /// Unix client consumes it.
+    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
+    HostMousePixelsReport {
+        enabled: bool,
+    },
+    /// Herdr-private annotation carrying the exact host pixel position of the
+    /// mouse report that immediately follows it (client → server only).
+    MousePixelPosition {
+        x: u32,
+        y: u32,
+    },
     Unsupported,
 }
 
@@ -825,6 +837,14 @@ fn extract_one_event(buffer: &[u8]) -> Option<(RawInputEvent, usize)> {
             ));
         }
 
+        if let Some(enabled) = parse_host_mouse_pixels_report(seq) {
+            return Some((RawInputEvent::HostMousePixelsReport { enabled }, seq_len));
+        }
+
+        if let Some((x, y)) = parse_mouse_pixel_annotation(seq) {
+            return Some((RawInputEvent::MousePixelPosition { x, y }, seq_len));
+        }
+
         if let Some(mouse) = parse_sgr_mouse(seq) {
             return Some((RawInputEvent::Mouse(mouse), seq_len));
         }
@@ -890,6 +910,163 @@ fn parse_host_cell_size_report(buffer: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     Some((width_px, height_px))
+}
+
+/// Rewrites host SGR-pixels mouse reports (mode 1016) into Herdr's wire
+/// format before forwarding client input to the server: a private pixel
+/// annotation (`CSI ? 9716 ; x ; y ~`) followed by the equivalent plain
+/// cell-coordinate SGR report, so every existing consumer keeps seeing cell
+/// coordinates while the exact pixel travels alongside. DECRPM 1016 replies
+/// are stripped. Holds back an incomplete trailing sequence between chunks.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[derive(Default)]
+pub(crate) struct SgrPixelInputRewriter {
+    tail: Vec<u8>,
+}
+
+enum PixelRewriteMatch {
+    /// A full SGR mouse report: (consumed_len, cb, px, py, final_byte).
+    SgrMouse(usize, u32, u32, u32, u8),
+    /// A full DECRPM 1016 reply to strip: consumed_len.
+    Decrpm(usize),
+    /// Could still become a match with more bytes.
+    Incomplete,
+    /// Definitely not a sequence this rewriter handles.
+    NotOurs,
+}
+
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+impl SgrPixelInputRewriter {
+    const MAX_TAIL: usize = 64;
+
+    pub(crate) fn rewrite(
+        &mut self,
+        data: &[u8],
+        cell_width_px: u32,
+        cell_height_px: u32,
+    ) -> Vec<u8> {
+        let mut input = std::mem::take(&mut self.tail);
+        input.extend_from_slice(data);
+        let cell_w = cell_width_px.max(1);
+        let cell_h = cell_height_px.max(1);
+        let mut out = Vec::with_capacity(input.len() + 32);
+        let mut i = 0;
+        while i < input.len() {
+            if input[i] != ESC {
+                out.push(input[i]);
+                i += 1;
+                continue;
+            }
+            match Self::match_candidate(&input[i..]) {
+                PixelRewriteMatch::SgrMouse(len, cb, px, py, final_byte) => {
+                    let col = px.saturating_sub(1) / cell_w + 1;
+                    let row = py.saturating_sub(1) / cell_h + 1;
+                    out.extend_from_slice(
+                        format!("{MOUSE_PIXEL_ANNOTATION_PREFIX}{px};{py}~").as_bytes(),
+                    );
+                    out.extend_from_slice(format!("\x1b[<{cb};{col};{row}").as_bytes());
+                    out.push(final_byte);
+                    i += len;
+                }
+                PixelRewriteMatch::Decrpm(len) => {
+                    i += len;
+                }
+                PixelRewriteMatch::Incomplete if input.len() - i <= Self::MAX_TAIL => {
+                    self.tail = input[i..].to_vec();
+                    break;
+                }
+                PixelRewriteMatch::Incomplete | PixelRewriteMatch::NotOurs => {
+                    out.push(input[i]);
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+
+    fn match_candidate(rest: &[u8]) -> PixelRewriteMatch {
+        const SGR_PREFIX: &[u8] = b"\x1b[<";
+        const RPM_PREFIX: &[u8] = b"\x1b[?1016;";
+
+        let is_prefix_of = |pattern: &[u8]| rest.len() < pattern.len() && pattern.starts_with(rest);
+        if is_prefix_of(SGR_PREFIX) || is_prefix_of(RPM_PREFIX) {
+            return PixelRewriteMatch::Incomplete;
+        }
+
+        if rest.starts_with(SGR_PREFIX) {
+            let mut params: [u32; 3] = [0; 3];
+            let mut param_idx = 0;
+            let mut has_digit = false;
+            for (offset, &byte) in rest.iter().enumerate().skip(SGR_PREFIX.len()) {
+                match byte {
+                    b'0'..=b'9' => {
+                        params[param_idx] = params[param_idx]
+                            .saturating_mul(10)
+                            .saturating_add(u32::from(byte - b'0'));
+                        has_digit = true;
+                    }
+                    b';' if param_idx < 2 && has_digit => {
+                        param_idx += 1;
+                        has_digit = false;
+                    }
+                    b'M' | b'm' if param_idx == 2 && has_digit => {
+                        return PixelRewriteMatch::SgrMouse(
+                            offset + 1,
+                            params[0],
+                            params[1],
+                            params[2],
+                            byte,
+                        );
+                    }
+                    _ => return PixelRewriteMatch::NotOurs,
+                }
+            }
+            return PixelRewriteMatch::Incomplete;
+        }
+
+        if rest.starts_with(RPM_PREFIX) {
+            let mut saw_digit = false;
+            let mut offset = RPM_PREFIX.len();
+            while offset < rest.len() {
+                match rest[offset] {
+                    b'0'..=b'9' => {
+                        saw_digit = true;
+                        offset += 1;
+                    }
+                    b'$' if saw_digit => {
+                        return match rest.get(offset + 1) {
+                            Some(b'y') => PixelRewriteMatch::Decrpm(offset + 2),
+                            Some(_) => PixelRewriteMatch::NotOurs,
+                            None => PixelRewriteMatch::Incomplete,
+                        };
+                    }
+                    _ => return PixelRewriteMatch::NotOurs,
+                }
+            }
+            return PixelRewriteMatch::Incomplete;
+        }
+
+        PixelRewriteMatch::NotOurs
+    }
+}
+
+/// Parses a DECRPM reply for mode 1016 (`CSI ? 1016 ; Ps $ y`).
+fn parse_host_mouse_pixels_report(seq: &str) -> Option<bool> {
+    let body = seq.strip_prefix("\x1b[?1016;")?.strip_suffix("$y")?;
+    let state = body.parse::<u8>().ok()?;
+    // 1 = set, 3 = permanently set.
+    Some(state == 1 || state == 3)
+}
+
+/// Herdr-private CSI carrying exact host mouse pixels: `CSI ? 9716 ; x ; y ~`.
+pub(crate) const MOUSE_PIXEL_ANNOTATION_PREFIX: &str = "\x1b[?9716;";
+
+fn parse_mouse_pixel_annotation(seq: &str) -> Option<(u32, u32)> {
+    let body = seq
+        .strip_prefix(MOUSE_PIXEL_ANNOTATION_PREFIX)?
+        .strip_suffix('~')?;
+    let (x, y) = body.split_once(';')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
 }
 
 fn starts_with_incomplete_default_color_response(buffer: &[u8]) -> bool {
@@ -2950,5 +3127,50 @@ mod tests {
         // Window closed: a later lone Escape flushes immediately.
         assert!(framer.push(b"\x1b").is_empty());
         assert_eq!(framer.flush_timeout(), vec![b"\x1b".to_vec()]);
+    }
+
+    #[test]
+    fn parses_host_mouse_pixels_report_and_pixel_annotation() {
+        let events = parse_raw_input_bytes_sync(b"\x1b[?1016;1$y");
+        assert!(matches!(
+            events.as_slice(),
+            [RawInputEvent::HostMousePixelsReport { enabled: true }]
+        ));
+        let events = parse_raw_input_bytes_sync(b"\x1b[?1016;2$y");
+        assert!(matches!(
+            events.as_slice(),
+            [RawInputEvent::HostMousePixelsReport { enabled: false }]
+        ));
+        let events = parse_raw_input_bytes_sync(b"\x1b[?9716;123;456~");
+        assert!(matches!(
+            events.as_slice(),
+            [RawInputEvent::MousePixelPosition { x: 123, y: 456 }]
+        ));
+    }
+
+    #[test]
+    fn pixel_rewriter_annotates_and_converts_to_cells() {
+        let mut rewriter = SgrPixelInputRewriter::default();
+        // Pixel (1-based) 45,130 with 10x20 cells → cell 5;7.
+        let out = rewriter.rewrite(b"pre\x1b[<35;45;130Mpost", 10, 20);
+        assert_eq!(
+            out,
+            b"pre\x1b[?9716;45;130~\x1b[<35;5;7Mpost".to_vec()
+        );
+    }
+
+    #[test]
+    fn pixel_rewriter_handles_chunk_split_and_strips_decrpm() {
+        let mut rewriter = SgrPixelInputRewriter::default();
+        let mut out = rewriter.rewrite(b"\x1b[?1016;1$y\x1b[<0;2", 10, 20);
+        out.extend(rewriter.rewrite(b"1;41m", 10, 20));
+        assert_eq!(out, b"\x1b[?9716;21;41~\x1b[<0;3;3m".to_vec());
+    }
+
+    #[test]
+    fn pixel_rewriter_passes_other_sequences_through() {
+        let mut rewriter = SgrPixelInputRewriter::default();
+        let input: &[u8] = b"\x1b[A\x1b[?1004hhello\x1b[16t";
+        assert_eq!(rewriter.rewrite(input, 10, 20), input.to_vec());
     }
 }

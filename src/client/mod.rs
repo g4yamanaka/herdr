@@ -555,7 +555,12 @@ fn restore_windows_input_mode_value(mode: u32) {
 fn set_mouse_capture(enabled: bool) -> io::Result<()> {
     crate::terminal_modes::clear_host_mouse_reporting(&mut io::stdout())?;
     if enabled {
-        execute!(io::stdout(), EnableMouseCapture)
+        execute!(io::stdout(), EnableMouseCapture)?;
+        // Request pixel-precision reports (SGR-pixels) and ask via DECRQM
+        // whether the host actually switched; unsupported hosts ignore both
+        // and keep sending cell coordinates.
+        io::stdout().write_all(b"\x1b[?1016h\x1b[?1016$p")?;
+        io::stdout().flush()
     } else {
         match execute!(io::stdout(), DisableMouseCapture) {
             Ok(()) => Ok(()),
@@ -1319,6 +1324,11 @@ async fn run_client_loop(
     // Cell size reported by the host terminal, packed as width<<32 | height.
     // Zero means the host has not reported one.
     let reported_cell_size = Arc::new(AtomicU64::new(0));
+    // True once the host confirmed SGR-pixels mouse reporting (DECRQM 1016).
+    #[cfg(unix)]
+    let mut host_mouse_pixels = false;
+    #[cfg(unix)]
+    let mut sgr_pixel_rewriter = crate::raw_input::SgrPixelInputRewriter::default();
 
     // Channel for events from the stdin, resize, and server reader threads.
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
@@ -1458,6 +1468,10 @@ async fn run_client_loop(
                     if let Some((width_px, height_px)) = reported_cell_size_from_events(&events) {
                         store_reported_cell_size(&reported_cell_size, width_px, height_px);
                     }
+                    if let Some(enabled) = host_mouse_pixels_from_events(&events) {
+                        debug!(enabled, "host confirmed SGR-pixels mouse reporting");
+                        host_mouse_pixels = enabled;
+                    }
                     data
                 };
                 if should_bridge_clipboard_image_paste(
@@ -1507,6 +1521,17 @@ async fn run_client_loop(
                     }
                     continue;
                 }
+                // Rewrite pixel-coordinate mouse reports into annotated cell
+                // reports so the server (and every non-pixel consumer) keeps
+                // working in cells while the exact pixel travels alongside.
+                let data = if host_mouse_pixels {
+                    let (cell_width_px, cell_height_px) = ioctl_cell_size().unwrap_or_else(|| {
+                        cell_size_fallback(reported_cell_size.load(Ordering::Acquire))
+                    });
+                    sgr_pixel_rewriter.rewrite(&data, cell_width_px, cell_height_px)
+                } else {
+                    data
+                };
                 let msg = ClientMessage::Input { data };
                 if let Err(e) = write_to_server(&mut write_stream, &msg) {
                     return Err(ClientError::ConnectionLost(e));
@@ -2262,6 +2287,14 @@ fn store_reported_cell_size(reported_cell_size: &AtomicU64, width_px: u32, heigh
     if reported_cell_size.swap(packed, Ordering::AcqRel) != packed {
         debug!(width_px, height_px, "host terminal reported cell size");
     }
+}
+
+#[cfg(any(unix, test))]
+fn host_mouse_pixels_from_events(events: &[crate::raw_input::RawInputEvent]) -> Option<bool> {
+    events.iter().rev().find_map(|event| match event {
+        crate::raw_input::RawInputEvent::HostMousePixelsReport { enabled } => Some(*enabled),
+        _ => None,
+    })
 }
 
 #[cfg(any(unix, test))]

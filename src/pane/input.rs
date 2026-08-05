@@ -89,12 +89,22 @@ pub(super) fn ghostty_mouse_encoder_for_terminal(
     Some((encoder, (scale.0 as f32, scale.1 as f32)))
 }
 
-/// Maps a cell coordinate to a pixel position at the center of the cell.
-pub(super) fn ghostty_mouse_scaled_position(cell: u16, scale: f32) -> f32 {
-    if scale <= 1.0 {
-        return cell as f32;
+/// Resolves the position to encode for a mouse event: the exact staged
+/// pane-relative host pixel when the pane is in SGR-pixels mode and an
+/// annotated pixel is available, otherwise the center of the cell (or the
+/// cell itself when not scaling).
+pub(super) fn ghostty_mouse_position(column: u16, row: u16, sx: f32, sy: f32) -> (f32, f32) {
+    let staged = crate::mouse_pixels::take_staged();
+    if sx <= 1.0 && sy <= 1.0 {
+        return (column as f32, row as f32);
     }
-    (cell as f32 + 0.5) * scale
+    if let Some((px, py)) = staged {
+        return (px as f32, py as f32);
+    }
+    (
+        (column as f32 + 0.5) * sx.max(1.0),
+        (row as f32 + 0.5) * sy.max(1.0),
+    )
 }
 
 pub(super) fn ghostty_mouse_event_from_button_kind(

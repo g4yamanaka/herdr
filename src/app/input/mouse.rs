@@ -1565,12 +1565,22 @@ impl AppState {
             return false;
         }
 
-        let Some(modifiers) = self.right_click_passthrough_modifiers else {
-            return false;
-        };
-        if mouse.modifiers != modifiers {
+        let modifier_match = self
+            .right_click_passthrough_modifiers
+            .is_some_and(|configured| mouse.modifiers == configured);
+        // Unmodified right clicks go to pane apps that enabled mouse
+        // reporting; forward_pane_mouse_button below fails for panes without
+        // mouse reporting, which fall through to Herdr's context menu.
+        let plain_forward = self.right_click_to_mouse_apps && mouse.modifiers.is_empty();
+        if !modifier_match && !plain_forward {
             return false;
         }
+        let modifiers = if modifier_match {
+            self.right_click_passthrough_modifiers
+                .unwrap_or_else(crossterm::event::KeyModifiers::empty)
+        } else {
+            crossterm::event::KeyModifiers::empty()
+        };
 
         let Some(info) = self.pane_at(mouse.column, mouse.row).cloned() else {
             return false;
@@ -1670,6 +1680,7 @@ impl AppState {
         };
         let column = mouse.column.saturating_sub(info.inner_rect.x);
         let row = mouse.row.saturating_sub(info.inner_rect.y);
+        crate::mouse_pixels::stage_for_pane(info.inner_rect.x, info.inner_rect.y);
         let Some(bytes) = rt.encode_mouse_button(mouse.kind, column, row, mouse.modifiers) else {
             return false;
         };
@@ -1695,6 +1706,7 @@ impl AppState {
         };
         let column = mouse.column.saturating_sub(info.inner_rect.x);
         let row = mouse.row.saturating_sub(info.inner_rect.y);
+        crate::mouse_pixels::stage_for_pane(info.inner_rect.x, info.inner_rect.y);
         let Some(bytes) = rt.encode_mouse_motion(mouse.kind, column, row, mouse.modifiers) else {
             return false;
         };
@@ -1723,6 +1735,7 @@ impl AppState {
         rt.scroll_reset();
         let column = mouse.column.saturating_sub(info.inner_rect.x);
         let row = mouse.row.saturating_sub(info.inner_rect.y);
+        crate::mouse_pixels::stage_for_pane(info.inner_rect.x, info.inner_rect.y);
         let Some(bytes) = rt.encode_mouse_wheel(mouse.kind, column, row, mouse.modifiers) else {
             warn!(pane = info.id.raw(), kind = ?mouse.kind, "failed to encode mouse wheel event");
             return true;
@@ -2095,6 +2108,83 @@ mod tests {
             input_rx.try_recv().expect("forwarded right mouse up"),
             Bytes::from_static(b"\x1b[<2;4;5m")
         );
+        assert!(input_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn plain_right_click_forwards_to_mouse_reporting_pane_when_enabled() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let pane_id = ws.tabs[0].root_pane;
+        let pane_infos = ws.tabs[0].layout.panes(Rect::new(26, 2, 80, 18));
+        let info = pane_infos[0].clone();
+        let (runtime, mut input_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                info.inner_rect.width,
+                info.inner_rect.height,
+                0,
+                b"\x1b[?1002h\x1b[?1006h",
+                4,
+            );
+        ws.insert_test_runtime(pane_id, runtime);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.view.pane_infos = pane_infos;
+        app.state.right_click_to_mouse_apps = true;
+
+        let col = info.inner_rect.x + 2;
+        let row = info.inner_rect.y + 3;
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Right), col, row));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Right), col, row));
+
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(app.state.context_menu.is_none());
+        assert_eq!(
+            input_rx.try_recv().expect("forwarded right mouse down"),
+            Bytes::from_static(b"\x1b[<2;3;4M")
+        );
+        assert_eq!(
+            input_rx.try_recv().expect("forwarded right mouse up"),
+            Bytes::from_static(b"\x1b[<2;3;4m")
+        );
+        assert!(input_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn plain_right_click_keeps_context_menu_for_non_reporting_pane() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let pane_id = ws.tabs[0].root_pane;
+        let pane_infos = ws.tabs[0].layout.panes(Rect::new(26, 2, 80, 18));
+        let info = pane_infos[0].clone();
+        let (runtime, mut input_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                info.inner_rect.width,
+                info.inner_rect.height,
+                0,
+                b"",
+                4,
+            );
+        ws.insert_test_runtime(pane_id, runtime);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.view.pane_infos = pane_infos;
+        app.state.right_click_to_mouse_apps = true;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Right),
+            info.inner_rect.x + 2,
+            info.inner_rect.y + 3,
+        ));
+
+        assert_eq!(app.state.mode, Mode::ContextMenu);
+        assert!(app.state.context_menu.is_some());
         assert!(input_rx.try_recv().is_err());
     }
 

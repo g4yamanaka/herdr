@@ -75,6 +75,7 @@ mod kitty_passthrough;
 mod layout;
 mod logging;
 mod metadata_tokens;
+mod mouse_pixels;
 mod noninteractive_process;
 mod pane;
 mod persist;
@@ -285,6 +286,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Optional modifier that forwards right-click hold/drag gestures to pane apps instead of opening Herdr's pane menu.
 # Empty/off disables this. Shift is intentionally unsupported because terminals commonly reserve Shift+mouse.
 # right_click_passthrough_modifier = ""
+
+# Forward unmodified right clicks to pane apps that enabled mouse reporting
+# (terminal browsers, vim, ...) instead of opening Herdr's pane context menu.
+# Panes whose app does not request mouse reporting keep the context menu.
+# right_click_to_mouse_apps = false
 
 # Force a full redraw when the outer terminal regains focus.
 # Set false to reduce visible flashing when switching back to Herdr.

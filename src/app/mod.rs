@@ -625,6 +625,7 @@ impl App {
             mouse_capture: config.ui.mouse_capture,
             copy_on_select: config.ui.copy_on_select,
             right_click_passthrough_modifiers: config.ui.right_click_passthrough_modifiers(),
+            right_click_to_mouse_apps: config.ui.right_click_to_mouse_apps,
             right_click_passthrough: None,
             redraw_on_focus_gained: config.ui.redraw_on_focus_gained,
             mouse_scroll_lines: config.ui.mouse_scroll_lines(),
@@ -1437,6 +1438,7 @@ impl App {
                 self.state.mouse_scroll_lines = config.ui.mouse_scroll_lines();
                 self.state.right_click_passthrough_modifiers =
                     config.ui.right_click_passthrough_modifiers();
+                self.state.right_click_to_mouse_apps = config.ui.right_click_to_mouse_apps;
                 self.state.confirm_close = config.ui.confirm_close;
                 self.state.prompt_new_tab_name = config.ui.prompt_new_tab_name;
                 self.state.prompt_new_workspace_name = config.ui.prompt_new_workspace_name;
@@ -1774,6 +1776,10 @@ impl App {
                     }
                 }
                 crate::raw_input::RawInputEvent::HostCellSizeReport { .. } => {}
+                crate::raw_input::RawInputEvent::HostMousePixelsReport { .. } => {}
+                crate::raw_input::RawInputEvent::MousePixelPosition { x, y } => {
+                    crate::mouse_pixels::set_host(x, y);
+                }
                 crate::raw_input::RawInputEvent::Unsupported => {}
             }
             self.sync_prefix_input_source(previous_mode);

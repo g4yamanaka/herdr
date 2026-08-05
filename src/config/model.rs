@@ -826,6 +826,11 @@ pub struct UiConfig {
     pub host_cursor: HostCursorModeConfig,
     /// Modifier that lets right-click gestures pass through to pane apps. Empty disables it.
     pub right_click_passthrough_modifier: RightClickPassthroughModifierConfig,
+    /// Forward unmodified right clicks to pane apps that enabled mouse
+    /// reporting (terminal browsers, vim, ...) instead of opening Herdr's
+    /// pane context menu. Panes without mouse reporting keep the menu.
+    /// Default: false.
+    pub right_click_to_mouse_apps: bool,
     /// Force a full host-terminal redraw when the outer terminal regains focus. Default: true.
     pub redraw_on_focus_gained: bool,
     /// Lines to scroll per mouse wheel notch. Default: 3.
@@ -1059,6 +1064,7 @@ impl Default for UiConfig {
             copy_on_select: true,
             host_cursor: HostCursorModeConfig::Auto,
             right_click_passthrough_modifier: RightClickPassthroughModifierConfig::default(),
+            right_click_to_mouse_apps: false,
             redraw_on_focus_gained: true,
             mouse_scroll_lines: None,
             confirm_close: true,

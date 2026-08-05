@@ -433,6 +433,8 @@ fn windows_client_input_event_from_raw(
         | crate::raw_input::RawInputEvent::HostPaletteColors { .. }
         | crate::raw_input::RawInputEvent::HostColorSchemeChanged(_)
         | crate::raw_input::RawInputEvent::HostCellSizeReport { .. }
+        | crate::raw_input::RawInputEvent::HostMousePixelsReport { .. }
+        | crate::raw_input::RawInputEvent::MousePixelPosition { .. }
         | crate::raw_input::RawInputEvent::Unsupported => None,
     }
 }
